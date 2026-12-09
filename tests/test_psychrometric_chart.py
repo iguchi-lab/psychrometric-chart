@@ -15,7 +15,12 @@ from measurements import Measurement  # noqa: E402
 
 from psychrometric_chart import (  # noqa: E402
     CP_DA,
+    CP_V,
     ChartConfig,
+    ENTHALPY_AXIS_X,
+    ENTHALPY_AXIS_Y,
+    ENTHALPY_HUMIDITY_FACTOR,
+    REFERENCE_TEMPERATURE,
     TemperatureAssumption,
     chart_temperature,
     create_chart,
@@ -28,6 +33,30 @@ from thermal_comfort import assessment_values, format_point_assessment  # noqa: 
 
 
 class PsychrometricChartTests(unittest.TestCase):
+    def test_enthalpy_guide_connects_the_saturation_curve_to_the_scale(self):
+        config = ChartConfig(pressure_kpa=84.0, subzero_surface="ice", points=())
+        figure, axes = create_chart(config)
+        try:
+            guide = next(line for line in axes.lines if line.get_gid() == "enthalpy-guide-60")
+            scale_x, saturation_x = guide.get_xdata()
+            scale_y, saturation_y = guide.get_ydata()
+            self.assertAlmostEqual(scale_y, np.interp(scale_x, ENTHALPY_AXIS_X, ENTHALPY_AXIS_Y))
+            np.testing.assert_allclose(
+                CP_DA * guide.get_xdata() + ENTHALPY_HUMIDITY_FACTOR * guide.get_ydata(), 60.0,
+            )
+            skew = saturation_y * CP_V / CP_DA
+            dry_bulb = (saturation_x + skew * REFERENCE_TEMPERATURE) / (1.0 + skew)
+            self.assertAlmostEqual(humidity_ratio(dry_bulb, 100.0, 84.0, "ice"), saturation_y, places=7)
+            self.assertTrue(any(
+                len(line.get_xdata()) > 2
+                and line.get_color() == "blue"
+                and line.get_xdata()[0] == saturation_x
+                and line.get_ydata()[0] == saturation_y
+                for line in axes.lines
+            ))
+        finally:
+            plt.close(figure)
+
     def test_csv_filter_density_comparison_and_results(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -141,6 +170,22 @@ class PsychrometricChartTests(unittest.TestCase):
                     overlay="wbgt", globe_temperature=globe, direct_sun=direct_sun
                 )
                 self.assertAlmostEqual(float(assessment_values(30.0, 100.0, config)), expected, places=6)
+
+    def test_indoor_option_selects_wbgt_and_exports_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, results, chart = (root / name for name in ("source.csv", "results.csv", "chart.svg"))
+            source.write_text("temperature_c,rh_percent\n28,100\n", encoding="utf-8")
+            self.assertEqual(main([
+                "--indoor", "--csv", str(source), "--results-csv", str(results),
+                "--output", str(chart),
+            ]), 0)
+            with results.open(encoding="utf-8-sig", newline="") as stream:
+                row = next(csv.DictReader(stream))
+            self.assertEqual(row["overlay"], "wbgt")
+            self.assertAlmostEqual(float(row["indicator_value"]), 28.0)
+            self.assertEqual(row["classification"], "厳重警戒")
+            self.assertIn("屋内・日射なし", chart.read_text(encoding="utf-8"))
 
     def test_ashrae_comfort_pmv_matches_appendix_b_examples(self):
         # Figure 5.3.1用の公開計算例（Appendix B、Run 4～7）。

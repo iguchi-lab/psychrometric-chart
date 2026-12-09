@@ -9,7 +9,7 @@ Pythonで湿り空気線図（h-x線図）をSVGまたはPNGとして作成し�
 - 気圧をkPa単位で指定
 - 0℃未満の飽和水蒸気圧を水面基準または氷面基準から選択
 - 斜交座標上の乾球温度、相対湿度、重量絶対湿度、比エンタルピーを描画
-- 比エンタルピー主線を相対湿度100%以下の物理領域に制限
+- 比エンタルピー線を飽和線から比エンタルピー軸まで補助破線で延長
 - 任意の日本語フォントを指定可能
 - WBGTの推定区分とASHRAEの快適範囲を色分けし、指定した温湿度点に判定を表示
 
@@ -58,6 +58,12 @@ python psychrometric_chart.py --help
 
 `--overlay wbgt` は推定WBGTを環境省の表示区分に沿って 21、25、28、31 ℃ で色分けします。黒球温度は既定で各点の乾球温度と等しく、`--globe-offset` では乾球温度との差、`--globe-temperature` では固定値を指定できます。日射ありの式には `--direct-sun` を指定します。
 
+屋内で日射がなく、黒球温度を乾球温度と等しいと仮定できる場合は `--indoor` を使用します。Python APIでは `ChartConfig(overlay="wbgt")` が同じ計算条件です。屋内の放射熱を黒球温度に反映させる場合は、`--overlay wbgt` と黒球温度の設定を使います。
+
+```bash
+python psychrometric_chart.py --indoor --point 28 80 --output chart-wbgt-indoor.svg
+```
+
 ```bash
 python psychrometric_chart.py --overlay wbgt --direct-sun --globe-offset 5 \
   --point 28 60 --point 34 50 --output chart-wbgt.svg
@@ -103,6 +109,7 @@ python psychrometric_chart.py --csv measurements.csv --overlay comfort \
 
 - `--start` は開始日時を含み、`--end` は終了日時を含みません。`YYYY-MM-DD` は午前0時として扱います。CSVと引数でタイムゾーン表記の有無をそろえます。同じコマンドで `--location` を複数指定できます。
 - `--density` は測定点の重なりを六角形ごとの件数として表示します。点表示で `--show` を付けると、GUIで測定点にカーソルを合わせて日時、場所、露点、判定を確認できます。
+- 確率密度に正規化するときは、[2次元ヒストグラムとガウスKDEの計算例](TUTORIAL.md#確率密度を計算する)を参照してください。
 - `--results-csv` は絞り込み後の測定行を入力順で出力します。重量絶対湿度、露点、選んだ表示モードの指標と判定が入り、線図の描画範囲外の点は `chart_visible=0` と記録します。`indicator_value` はWBGTと作用温度では℃、解析法ではPMVです。氷面基準を指定した場合の負の露点は霜点です。
 - `--surface-temperature` を指定すると、表面温度から露点（または霜点）を引いた差を表示・出力します。差が0以下の点は表面で凝結する可能性があります。相対湿度0 %では露点と差の欄は空欄です。
 
