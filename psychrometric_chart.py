@@ -54,6 +54,10 @@ Overlay = Literal["wbgt", "comfort", "comfort-analytical"]
 
 DEFAULT_POINTS = ((26.0, 50.0), (34.0, 50.0), (18.0, 95.0))
 ASHRAE_GRAPHIC_BANDS = ((1.0, "#69a9df"), (0.5, "#52b788"))
+ENTHALPY_HUMIDITY_FACTOR = H_FG + CP_V * REFERENCE_TEMPERATURE
+ENTHALPY_AXIS_X = (-10.3, 29.0)
+ENTHALPY_AXIS_Y = (-CP_DA * ENTHALPY_AXIS_X[0] / ENTHALPY_HUMIDITY_FACTOR, 0.037)
+ENTHALPY_AXIS_MAX = CP_DA * ENTHALPY_AXIS_X[1] + ENTHALPY_HUMIDITY_FACTOR * ENTHALPY_AXIS_Y[1]
 
 
 @dataclass(frozen=True)
@@ -192,6 +196,8 @@ def _shade_overlay(axes, config: ChartConfig, font: FontProperties | None) -> No
         levels = (-np.inf, *WBGT_LIMITS, np.inf)
         bands = WBGT_BANDS
         sunlight = "日射あり" if config.direct_sun else "日射なし"
+        if not config.direct_sun and config.globe_temperature == TemperatureAssumption():
+            sunlight = "屋内・日射なし"
         title = (
             f"WBGT 推定 [℃]・{sunlight}\n"
             f"黒球温度 = {config.globe_temperature.label()}\n"
@@ -221,14 +227,13 @@ def _shade_overlay(axes, config: ChartConfig, font: FontProperties | None) -> No
 
 
 def _enthalpy_axis_humidity(plot_temperature: np.ndarray) -> np.ndarray:
-    slope = (0.037 - 0.004) / (29.0 - (-10.3))
-    intercept = 0.004 - slope * (-10.3)
-    return slope * plot_temperature + intercept
+    slope = (ENTHALPY_AXIS_Y[1] - ENTHALPY_AXIS_Y[0]) / (ENTHALPY_AXIS_X[1] - ENTHALPY_AXIS_X[0])
+    return ENTHALPY_AXIS_Y[0] + slope * (plot_temperature - ENTHALPY_AXIS_X[0])
 
 
-def _enthalpy_axis_band(plot_temperature: np.ndarray, humidity: np.ndarray):
-    axis_humidity = _enthalpy_axis_humidity(plot_temperature)
-    return (humidity >= axis_humidity) & (humidity <= axis_humidity + 0.0005)
+def _enthalpy_plot_x(level: float, humidity: float) -> float:
+    # 斜交座標では、比エンタルピーは描画横座標と重量絶対湿度の一次式になる。
+    return (level - ENTHALPY_HUMIDITY_FACTOR * humidity) / CP_DA
 
 
 def _font(config: ChartConfig) -> FontProperties | None:
@@ -325,7 +330,7 @@ def _create_measurement_chart(
     configurations = (config,) if comparison is None else (config, comparison)
     figure, panels = plt.subplots(1, len(configurations), figsize=(10 * len(configurations), 7), squeeze=False)
     for axes, condition in zip(panels[0], configurations):
-        _draw_chart(axes, condition)
+        draw_chart(axes, condition)
         if comparison is not None:
             axes.set_title(
                 axes.get_title() + f"\n{condition.clothing_clo:g} clo / MRT = {condition.radiant_temperature.label()}",
@@ -337,7 +342,8 @@ def _create_measurement_chart(
     return figure, panels[0, 0] if comparison is None else panels[0]
 
 
-def _draw_chart(axes, config: ChartConfig) -> None:
+def draw_chart(axes, config: ChartConfig) -> None:
+    """既存のMatplotlib Axesにh-x線図を描く。"""
 
     font = _font(config)
     temperature_range = np.linspace(-11.0, 50.0, 1000)
@@ -444,7 +450,8 @@ def _draw_chart(axes, config: ChartConfig) -> None:
             linewidth=0.5,
         )
 
-    # 比エンタルピー線。主線は飽和線内に制限し、目盛部分は別に描く。
+    # 飽和曲線は折れ線として描いているため、各辺のエンタルピーを使って交点を補間する。
+    saturation_enthalpy = enthalpy(temperature_range, saturation_humidity)
     for enthalpy_level in enthalpy_levels:
         humidity = humidity_from_temperature_and_enthalpy(
             temperature_range, enthalpy_level
@@ -452,37 +459,50 @@ def _draw_chart(axes, config: ChartConfig) -> None:
         plot_temperature = chart_temperature(temperature_range, humidity)
         physical = physical_state_mask(temperature_range, humidity, config)
         main_line = physical & (humidity <= _enthalpy_axis_humidity(plot_temperature))
-
+        main_x = plot_temperature[main_line]
+        main_y = humidity[main_line]
         major_enthalpy = int(round(enthalpy_level)) % 10 == 0
+
+        if 0.0 <= enthalpy_level <= ENTHALPY_AXIS_MAX:
+            axis_y = np.interp(enthalpy_level, (0.0, ENTHALPY_AXIS_MAX), ENTHALPY_AXIS_Y)
+            axis_x = _enthalpy_plot_x(enthalpy_level, axis_y)
+            main_start_y = axis_y
+            if saturation_enthalpy[0] <= enthalpy_level <= saturation_enthalpy[-1]:
+                saturation_y = np.interp(enthalpy_level, saturation_enthalpy, saturation_humidity)
+                if saturation_y < axis_y:
+                    main_start_y = saturation_y
+                    axes.plot(
+                        [axis_x, _enthalpy_plot_x(enthalpy_level, saturation_y)],
+                        [axis_y, saturation_y],
+                        linestyle=(0, (2.0, 2.2)),
+                        color="#507da5" if major_enthalpy else "#a4bad0",
+                        linewidth=0.65 if major_enthalpy else 0.45,
+                        gid=f"enthalpy-guide-{enthalpy_level:g}",
+                    )
+            if main_x.size:
+                main_x = np.insert(main_x, 0, _enthalpy_plot_x(enthalpy_level, main_start_y))
+                main_y = np.insert(main_y, 0, main_start_y)
+            if enthalpy_level <= 120.0:
+                tick_y = axis_y + 0.00015
+                axes.plot(
+                    [axis_x, _enthalpy_plot_x(enthalpy_level, tick_y)],
+                    [axis_y, tick_y],
+                    color="blue", linewidth=0.5,
+                )
+                if major_enthalpy:
+                    axes.text(
+                        axis_x - 1.3, axis_y, f"{enthalpy_level:.0f}",
+                        fontproperties=font, fontsize=10, rotation=44.5,
+                    )
         axes.plot(
-            plot_temperature[main_line],
-            humidity[main_line],
+            main_x,
+            main_y,
             "-" if major_enthalpy else "--",
             color="blue" if major_enthalpy else "skyblue",
             linewidth=0.5,
         )
 
-        if 0.0 <= enthalpy_level <= 120.0:
-            scale_line = _enthalpy_axis_band(plot_temperature, humidity)
-            scale_temperature = plot_temperature[scale_line]
-            scale_humidity = humidity[scale_line]
-            axes.plot(
-                scale_temperature,
-                scale_humidity,
-                color="blue",
-                linewidth=0.5,
-            )
-            if major_enthalpy and scale_temperature.size:
-                axes.text(
-                    scale_temperature[0] - 1.3,
-                    scale_humidity[0],
-                    f"{enthalpy_level:.0f}",
-                    fontproperties=font,
-                    fontsize=10,
-                    rotation=44.5,
-                )
-
-    axes.plot([-10.3, 29.0], [0.004, 0.037], color="black", linewidth=0.8)
+    axes.plot(ENTHALPY_AXIS_X, ENTHALPY_AXIS_Y, color="black", linewidth=0.8)
     axes.text(
         0.0,
         0.016,
@@ -608,7 +628,11 @@ def build_parser() -> argparse.ArgumentParser:
     globe = wbgt.add_mutually_exclusive_group()
     globe.add_argument("--globe-temperature", type=float, metavar="C", help="固定黒球温度 [℃]")
     globe.add_argument("--globe-offset", type=float, metavar="C", default=0.0, help="黒球温度 − 乾球温度 [℃]")
-    wbgt.add_argument("--direct-sun", action="store_true", help="日射ありのWBGT式を使用する")
+    exposure = wbgt.add_mutually_exclusive_group()
+    exposure.add_argument(
+        "--indoor", action="store_true", help="屋内の推定WBGTを表示する（日射なし、黒球温度＝乾球温度）",
+    )
+    exposure.add_argument("--direct-sun", action="store_true", help="日射ありのWBGT式を使用する")
 
     comfort = parser.add_argument_group("快適範囲の条件")
     radiant = comfort.add_mutually_exclusive_group()
@@ -663,6 +687,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Colabのバッチ実行やCIなど、GUIのない環境でも保存できるようにする。
         plt.switch_backend("Agg")
     try:
+        overlay = args.overlay
+        if args.indoor:
+            if overlay not in (None, "wbgt"):
+                raise ValueError("--indoor はWBGT用です。")
+            if args.globe_temperature is not None or args.globe_offset != 0.0:
+                raise ValueError("--indoor では黒球温度を乾球温度と等しくしてください。")
+            overlay = "wbgt"
         if args.csv is None and (
             args.start is not None or args.end is not None or args.location
             or args.density or args.results_csv is not None or args.surface_temperature is not None
@@ -679,7 +710,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             pressure_kpa=args.pressure,
             subzero_surface=args.subzero_surface,
             font_path=args.font,
-            overlay=args.overlay,
+            overlay=overlay,
             points=() if args.no_points else points,
             globe_temperature=TemperatureAssumption(args.globe_offset, args.globe_temperature),
             direct_sun=args.direct_sun,

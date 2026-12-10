@@ -38,11 +38,12 @@ def _estimated_wbgt(
         )
         lower = np.where(vapor < vapor_pressure_kpa, wet_bulb, lower)
         upper = np.where(vapor < vapor_pressure_kpa, upper, wet_bulb)
-    wet_bulb = (lower + upper) / 2.0
+    saturated = np.isclose(vapor_pressure_kpa, saturation_pressure(dry_bulb_c), rtol=1e-12, atol=0.0)
+    wet_bulb = np.where(saturated, dry_bulb_c, (lower + upper) / 2.0)
     globe = config.globe_temperature.resolve(dry_bulb_c)
     if config.direct_sun:
-        return 0.7 * wet_bulb + 0.2 * globe + 0.1 * dry_bulb_c
-    return 0.7 * wet_bulb + 0.3 * globe
+        return wet_bulb + 0.2 * (globe - wet_bulb) + 0.1 * (dry_bulb_c - wet_bulb)
+    return wet_bulb + 0.3 * (globe - wet_bulb)
 
 
 def _predicted_mean_vote(
